@@ -76,7 +76,7 @@ def with_cancel(rows):
 
 def payment_methods():
     return with_cancel([
-        [InlineKeyboardButton(text="📱 فودافون كاش", callback_data="pay:vodafone")],
+        [InlineKeyboardButton(text="📱 المحافظ الإلكترونية", callback_data="pay:vodafone")],
         [InlineKeyboardButton(text="💳 إنستا باي", callback_data="pay:instapay")]
     ])
 
@@ -467,10 +467,10 @@ async def on_payment(c: CallbackQuery):
         await c.answer("ابدأ طلب شحن جديد.", show_alert=True)
         return
     method = c.data.split(":")[1]
-    data["payment_method"] = "فودافون كاش" if method == "vodafone" else "إنستا باي"
+    data["payment_method"] = "المحافظ الإلكترونية" if method == "vodafone" else "إنستا باي"
     data["step"] = "recipient"
     await c.message.answer(
-        "اختار الرقم اللي هتحوّل عليه المبلغ، وبعد التحويل ابعت صورة الإيصال:",
+        "اختر رقم المحفظة الإلكترونية التي ستحوّل إليه المبلغ، ثم أرسل صورة الإيصال بعد التحويل:",
         reply_markup=recipient_numbers_keyboard()
     )
     await c.answer()
@@ -490,7 +490,7 @@ async def on_recipient(c: CallbackQuery):
     data["recipient_number"] = recipient
     data["step"] = "receipt"
     await c.message.answer(
-        f"حوّل المبلغ إلى الرقم المحدد فقط:\n📱 {recipient}\n\n"
+        f"حوّل المبلغ إلى رقم المحفظة الإلكترونية المحدد فقط:\n📱 {recipient}\n\n"
         "بعد التحويل أرسل صورة الإيصال هنا. الإدارة هتراجع وصول المبلغ "
         "يدويًا على الرقم ده قبل تأكيد الطلب.",
         reply_markup=cancel_markup()
