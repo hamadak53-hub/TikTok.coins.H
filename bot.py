@@ -216,9 +216,39 @@ async def on_buy(c: CallbackQuery):
     if code not in PRODUCTS or int(PRODUCTS[code]["price"]) <= 0 or not PRODUCT_STATUS.get(code, True):
         await c.answer("الباقة غير متاحة حالياً.", show_alert=True)
         return
-    pending[c.from_user.id] = {"step": "tiktok_id", "code": code}
-    await c.message.answer("أرسل TikTok ID أو اسم المستخدم المطلوب شحنه:", reply_markup=cancel_markup())
+    pending[c.from_user.id] = {"step": "tiktok_method", "code": code}
+    await c.message.answer(
+        "اختار طريقة الشحن المناسبة لحسابك:",
+        reply_markup=kb([
+            [InlineKeyboardButton(text="📷 QR Code", callback_data="tiktokmethod:qr")],
+            [InlineKeyboardButton(text="📱 رقم الهاتف + كود تحقق", callback_data="tiktokmethod:phone_code")],
+            [InlineKeyboardButton(text="👤 اسم المستخدم + تسجيل دخول آمن", callback_data="tiktokmethod:username_login")]
+        ])
+    )
     await c.answer()
+
+async def on_tiktok_method(c: CallbackQuery):
+    data = pending.get(c.from_user.id)
+    if not data or data.get("step") != "tiktok_method":
+        await c.answer("ابدأ طلب شحن جديد أولاً.", show_alert=True)
+        return
+    method = c.data.split(":", 1)[1]
+    options = {
+        "qr": ("QR Code", "📷 اخترت الشحن عبر QR Code."),
+        "phone_code": ("رقم الهاتف + كود تحقق", "📱 اخترت الشحن عبر رقم الهاتف. قد نطلب كود تحقق وقت التنفيذ."),
+        "username_login": ("اسم المستخدم + تسجيل دخول آمن", "👤 اخترت تسجيل الدخول الآمن. لن يطلب منك البوت كلمة المرور ولن يخزنها.")
+    }
+    if method not in options:
+        await c.answer("طريقة غير صحيحة.", show_alert=True)
+        return
+    data["fulfillment_method"] = method
+    data["fulfillment_label"] = options[method][0]
+    data["step"] = "tiktok_id"
+    await c.message.answer(
+        options[method][1] + "\n\nأرسل اسم المستخدم أو TikTok ID للحساب المطلوب شحنه (بدون كلمة مرور أو كود تحقق):",
+        reply_markup=cancel_markup()
+    )
+    await c.answer("تم اختيار طريقة الشحن.")
 
 async def on_accounts(c: CallbackQuery):
     category = c.data.split(":")[1].strip().lower()
@@ -1235,7 +1265,7 @@ async def on_photo(m: Message):
         return
     p = UC_PRODUCTS[data["code"]] if data.get("service") == "pubg_uc" else PRODUCTS[data["code"]]
     try:
-        oid = await add_order(m.from_user.id, m.from_user.username, data["tiktok_id"], p, data["payment_method"], photo_id)
+        oid = await add_order(m.from_user.id, m.from_user.username, data["tiktok_id"], p, data["payment_method"], photo_id, data.get("fulfillment_method"))
         pending.pop(m.from_user.id, None)
         await m.answer(f"✅ تم استلام الإيصال. رقم الطلب: #{oid}\nالحالة: بانتظار مراجعة الإدارة.")
         if data.get("service") == "pubg_uc":
@@ -1245,7 +1275,7 @@ async def on_photo(m: Message):
             )
         else:
             order_details = (
-                f"الخدمة: شحن TikTok\nTikTok ID: @{data['tiktok_id']}\n"
+                f"الخدمة: شحن TikTok\nTikTok ID: @{data['tiktok_id']}\nطريقة الشحن: {data.get('fulfillment_label', 'لم تحدد')}\n"
                 f"الباقة: {p['coins']} Coins\nالسعر: {p['price']} جنيه"
             )
         caption = (f"🧾 طلب جديد #{oid}\nالعميل: {m.from_user.id}\n"
@@ -1332,6 +1362,7 @@ async def main():
     dp.callback_query.register(on_uc_catalog, F.data == "uc_catalog")
     dp.callback_query.register(on_buy_uc, F.data.startswith("buyuc:"))
     dp.callback_query.register(on_buy, F.data.startswith("buy:"))
+    dp.callback_query.register(on_tiktok_method, F.data.startswith("tiktokmethod:"))
     dp.callback_query.register(on_accounts, F.data.startswith("accounts:"))
     dp.callback_query.register(on_sell_account, F.data == "sellaccount")
     dp.callback_query.register(on_botstore, F.data == "botstore")
