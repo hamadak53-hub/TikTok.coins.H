@@ -391,7 +391,7 @@ async def on_admin(c: CallbackQuery):
             if cost is not None:
                 rows.append([InlineKeyboardButton(text=("⏸ إيقاف" if enabled else "▶️ تفعيل") + f" تلقائي {p['coins']:,}", callback_data=f"binance:toggle:{p['code']}")])
         await c.message.answer(
-            f"📈 تسعير Binance P2P\nسعر USDT: {rate} جنيه\nالهامش: {settings[0] if settings else 10}%\nآخر تحديث: {updated}\n\n"
+            f"📈 تسعير Binance P2P\nسعر USDT: {rate} جنيه\nالهامش: {settings[0] if settings else 10}%\nالتحديث التلقائي: كل 15 دقيقة\nآخر تحديث: {updated}\n\n"
             "اضغط على الباقة لتسجيل تكلفة المورد بالدولار. التفعيل التلقائي منفصل لكل باقة.",
             reply_markup=with_cancel(rows))
     elif section == "prices":
@@ -511,10 +511,11 @@ async def update_binance_prices():
         return f"⚠️ فشل تحديث Binance: {str(exc)[:300]}\nلم يتم تغيير أسعار الباقات."
 
 
-async def binance_hourly_updater():
+async def binance_auto_updater():
+    # Refresh immediately on startup, then every 15 minutes.
     while True:
-        await asyncio.sleep(3600)
         await update_binance_prices()
+        await asyncio.sleep(900)
 
 async def on_acctadmin(c: CallbackQuery):
     if not is_admin(c.from_user.id):
@@ -1278,7 +1279,7 @@ async def main():
     dp.callback_query.register(on_binance_action, F.data.startswith("binance:"))
 
     log.info("%s is running", STORE_NAME)
-    updater_task = asyncio.create_task(binance_hourly_updater())
+    updater_task = asyncio.create_task(binance_auto_updater())
     try:
         await dp.start_polling(bot, close_bot_session=True)
     finally:
