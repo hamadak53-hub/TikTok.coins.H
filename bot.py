@@ -341,15 +341,16 @@ async def on_admin(c: CallbackQuery):
             await c.message.answer("لا توجد طلبات.")
         for o in orders:
             await c.message.answer(
-                f"طلب #{o[0]}\nالعميل: {o[1]}\nالمعرف: {o[3]}\nالكمية: {o[5]}\nالسعر: {o[6]} جنيه\nالدفع: {o[7]}\nالحالة: {o[9]}",
+                f"طلب #{o[0]}\nالعميل: {o[1]}\nالمعرف: {o[3]}\nالكمية: {o[5]}\nالسعر: {o[6]} جنيه\nالدفع: {o[7]}\nالحالة: {o[9]}\nطريقة التنفيذ: {o[14] or 'لم تحدد بعد'}",
                 reply_markup=(receipt_buttons(o[0], o[1]) if o[9] == "pending" else
-                    kb([
-                        [InlineKeyboardButton(text="📷 تنفيذ عبر QR", callback_data=f"fulfill:{o[0]}:qr")],
-                        [InlineKeyboardButton(text="📱 رقم الهاتف + كود", callback_data=f"fulfill:{o[0]}:phone_code")],
-                        [InlineKeyboardButton(text="👤 يوزر + كلمة مرور (خارج البوت)", callback_data=f"fulfill:{o[0]}:username_login")],
-                        [InlineKeyboardButton(text="🔄 بدء التنفيذ", callback_data=f"orderstatus:{o[0]}:processing")],
-                        [InlineKeyboardButton(text="🚚 تم الشحن للعميل", callback_data=f"orderstatus:{o[0]}:completed")]
-                    ]) if o[9] in ("paid", "processing") else None))
+                    kb(
+                        ([[InlineKeyboardButton(text="📷 تنفيذ عبر QR", callback_data=f"fulfill:{o[0]}:qr")],
+                          [InlineKeyboardButton(text="📱 رقم الهاتف + كود", callback_data=f"fulfill:{o[0]}:phone_code")],
+                          [InlineKeyboardButton(text="👤 يوزر + كلمة مرور (خارج البوت)", callback_data=f"fulfill:{o[0]}:username_login")]]
+                         if o[4] in PRODUCTS else []) +
+                        [[InlineKeyboardButton(text="🔄 بدء التنفيذ", callback_data=f"orderstatus:{o[0]}:processing")],
+                         [InlineKeyboardButton(text="🚚 تم الشحن للعميل", callback_data=f"orderstatus:{o[0]}:completed")]]
+                    ) if o[9] in ("paid", "processing") else None))
     elif section == "finance":
         f = await get_financial_stats()
         await c.message.answer(
