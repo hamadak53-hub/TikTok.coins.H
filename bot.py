@@ -17,7 +17,10 @@ from db import (
     add_account_submission, get_pending_account_submissions, review_account_submission,
     init_product_prices, get_product_prices, set_product_price,
     init_product_statuses, get_product_statuses, set_product_status,
-    add_custom_product, get_custom_products, delete_custom_product
+    add_custom_product, get_custom_products, delete_custom_product,
+    init_binance_pricing, get_binance_pricing_settings, set_binance_margin,
+    set_binance_rate, get_product_supplier_costs, set_product_supplier_cost,
+    toggle_product_auto_price, save_binance_product_price
 )
 
 logging.basicConfig(level=logging.INFO)
@@ -58,6 +61,7 @@ def admin_keyboard():
         [InlineKeyboardButton(text="📨 طلبات الحسابات", callback_data="acctadmin:requests")],
         [InlineKeyboardButton(text="📝 مراجعة عروض العملاء", callback_data="acctadmin:submissions")],
         [InlineKeyboardButton(text="💰 تعديل أسعار الشحن", callback_data="admin:prices")],
+        [InlineKeyboardButton(text="📈 تسعير Binance P2P", callback_data="admin:binance")],
         [InlineKeyboardButton(text="🧰 إدارة المنتجات", callback_data="admin:products")],
         [InlineKeyboardButton(text="📢 رسالة جماعية", callback_data="broadcast")]
     ])
@@ -326,6 +330,27 @@ async def on_admin(c: CallbackQuery):
             rows.append([InlineKeyboardButton(text=f"🗑 حذف {p['coins']:,} ({'TikTok' if p['code'] in PRODUCTS else 'PUBG'})", callback_data=f"productdelete:{p['code']}")])
         rows.insert(0, [InlineKeyboardButton(text="➕ إضافة باقة جديدة", callback_data="productadd")])
         await c.message.answer("🧰 إدارة المنتجات\nاضغط على ظاهر/مخفي لتغيير العرض. للحذف اضغط زر الحذف ثم أكد. الطلبات القديمة تظل محفوظة.", reply_markup=with_cancel(rows))
+    elif section == "binance":
+        settings = await get_binance_pricing_settings()
+        costs = await get_product_supplier_costs()
+        rate = f"{settings[1]:.4f}" if settings and settings[1] else "لم يتم الجلب بعد"
+        updated = settings[2] if settings and settings[2] else "—"
+        rows = [
+            [InlineKeyboardButton(text="🔄 تحديث سعر Binance الآن", callback_data="binance:refresh")],
+            [InlineKeyboardButton(text="⚙️ تعديل هامش الربح", callback_data="binance:margin")],
+        ]
+        for p in list(PRODUCTS.values()) + list(UC_PRODUCTS.values()):
+            item = costs.get(p["code"], {})
+            cost = item.get("cost_usdt")
+            enabled = item.get("auto_enabled", False)
+            label = f"{'🟢' if enabled else '⚪'} {p['coins']:,} — تكلفة: {cost if cost is not None else 'غير محددة'} USDT"
+            rows.append([InlineKeyboardButton(text=label[:60], callback_data=f"binance:cost:{p['code']}")])
+            if cost is not None:
+                rows.append([InlineKeyboardButton(text=("⏸ إيقاف" if enabled else "▶️ تفعيل") + f" تلقائي {p['coins']:,}", callback_data=f"binance:toggle:{p['code']}")])
+        await c.message.answer(
+            f"📈 تسعير Binance P2P\nسعر USDT: {rate} جنيه\nالهامش: {settings[0] if settings else 10}%\nآخر تحديث: {updated}\n\n"
+            "اضغط على الباقة لتسجيل تكلفة المورد بالدولار. التفعيل التلقائي منفصل لكل باقة.",
+            reply_markup=with_cancel(rows))
     elif section == "prices":
         rows = []
         for p in PRODUCTS.values():
@@ -334,6 +359,119 @@ async def on_admin(c: CallbackQuery):
             rows.append([InlineKeyboardButton(text=f"🎮 PUBG {p['coins']:,} UC — {p['price']} جنيه", callback_data=f"price:{p['code']}")])
         await c.message.answer("💰 اختار الباقة اللي عايز تعدل سعرها:", reply_markup=with_cancel(rows))
     await c.answer()
+
+
+async def on_binance_action(c: CallbackQuery):
+    if not is_admin(c.from_user.id):
+        await c.answer("غير مسموح لك.", show_alert=True)
+        return
+    parts = c.data.split(":")
+    action = parts[1]
+    if action == "refresh":
+        await c.answer("جاري جلب السعر وتحديث الباقات...")
+        result = await update_binance_prices()
+        await c.message.answer(result, reply_markup=admin_keyboard())
+    elif action == "margin":
+        pending[c.from_user.id] = {"step": "binance_margin"}
+        settings = await get_binance_pricing_settings()
+        await c.message.answer(
+            f"الهامش الحالي {settings[0] if settings else 10}%. أرسل الهامش الجديد من 0 إلى 100.",
+            reply_markup=cancel_markup())
+        await c.answer()
+    elif action == "cost" and len(parts) == 3:
+        code = parts[2]
+        product = PRODUCTS.get(code) or UC_PRODUCTS.get(code)
+        if not product:
+            await c.answer("الباقة غير موجودة.", show_alert=True)
+            return
+        pending[c.from_user.id] = {"step": "binance_cost", "code": code}
+        costs = await get_product_supplier_costs()
+        current = costs.get(code, {}).get("cost_usdt")
+        await c.message.answer(
+            f"أرسل تكلفة المورد لباقة {product['coins']:,} بوحدة USDT.\n"
+            f"التكلفة الحالية: {current if current is not None else 'غير محددة'}",
+            reply_markup=cancel_markup())
+        await c.answer()
+    elif action == "toggle" and len(parts) == 3:
+        code = parts[2]
+        enabled = await toggle_product_auto_price(code)
+        if enabled is None:
+            await c.answer("سجل تكلفة المورد أولاً.", show_alert=True)
+            return
+        await c.answer("تم تفعيل التسعير التلقائي." if enabled else "تم إيقاف التسعير التلقائي.", show_alert=True)
+        await c.message.answer("تم تحديث إعداد الباقة.", reply_markup=admin_keyboard())
+
+
+async def fetch_binance_p2p_rate():
+    url = "https://www.binance.com/bapi/c2c/v1/public/c2c/agent/quote-price"
+    timeout = aiohttp.ClientTimeout(total=20)
+    headers = {"User-Agent": "Mozilla/5.0"}
+    async with aiohttp.ClientSession(timeout=timeout, headers=headers) as session:
+        async with session.get(url, params={"fiat": "EGP", "asset": "USDT", "tradeType": "BUY"}) as response:
+            response.raise_for_status()
+            payload = await response.json(content_type=None)
+
+    def find_price(value):
+        if isinstance(value, dict):
+            for key in ("price", "quotePrice", "unitPrice", "rate", "buyPrice"):
+                candidate = value.get(key)
+                try:
+                    number = float(candidate)
+                    if 1 < number < 100000:
+                        return number
+                except (TypeError, ValueError):
+                    pass
+            for child in value.values():
+                found = find_price(child)
+                if found:
+                    return found
+        elif isinstance(value, list):
+            for child in value:
+                found = find_price(child)
+                if found:
+                    return found
+        return None
+
+    rate = find_price(payload)
+    if not rate:
+        raise ValueError("لم أتمكن من قراءة سعر USDT من رد Binance")
+    return rate
+
+
+async def update_binance_prices():
+    try:
+        rate = await fetch_binance_p2p_rate()
+        settings = await get_binance_pricing_settings()
+        margin = float(settings[0]) if settings else 10.0
+        previous_rate = settings[1] if settings else None
+        if previous_rate and abs(rate - float(previous_rate)) / float(previous_rate) > 0.20:
+            raise ValueError(f"تغير السعر بأكثر من 20%؛ تم إيقاف التحديث للحماية. السعر الجديد: {rate:.4f}")
+        await set_binance_rate(rate)
+        costs = await get_product_supplier_costs()
+        updated = 0
+        for product in list(PRODUCTS.values()) + list(UC_PRODUCTS.values()):
+            item = costs.get(product["code"], {})
+            cost = item.get("cost_usdt")
+            if not item.get("auto_enabled") or cost is None or float(cost) <= 0:
+                continue
+            new_price = math.ceil(float(cost) * rate * (1 + margin / 100))
+            old_price = int(product["price"])
+            if new_price != old_price:
+                await save_binance_product_price(product["code"], old_price, new_price, cost, rate, margin)
+                product["price"] = new_price
+                updated += 1
+        return (f"✅ تم جلب سعر USDT: {rate:.4f} جنيه\n"
+                f"الهامش: {margin:g}%\nالباقات التي تغير سعرها: {updated}")
+    except Exception as exc:
+        log.exception("Binance P2P pricing update failed")
+        await set_binance_rate(None, error=str(exc))
+        return f"⚠️ فشل تحديث Binance: {str(exc)[:300]}\nلم يتم تغيير أسعار الباقات."
+
+
+async def binance_hourly_updater():
+    while True:
+        await asyncio.sleep(3600)
+        await update_binance_prices()
 
 async def on_acctadmin(c: CallbackQuery):
     if not is_admin(c.from_user.id):
@@ -570,6 +708,31 @@ async def on_text(m: Message):
     data = pending.get(uid)
     if data:
         step = data.get("step")
+        if step == "binance_margin" and is_admin(uid):
+            try:
+                margin = float(txt.replace(",", "."))
+                if not 0 <= margin <= 100:
+                    raise ValueError
+            except ValueError:
+                await m.answer("أرسل نسبة من 0 إلى 100.")
+                return
+            await set_binance_margin(margin)
+            pending.pop(uid, None)
+            await m.answer(f"✅ تم حفظ هامش الربح: {margin:g}%.", reply_markup=admin_keyboard())
+            return
+        if step == "binance_cost" and is_admin(uid):
+            try:
+                cost = float(txt.replace(",", "."))
+                if not 0 < cost <= 1000000:
+                    raise ValueError
+            except ValueError:
+                await m.answer("أرسل تكلفة صحيحة أكبر من صفر بوحدة USDT.")
+                return
+            code = data["code"]
+            await set_product_supplier_cost(code, cost)
+            pending.pop(uid, None)
+            await m.answer(f"✅ تم حفظ تكلفة المورد: {cost:g} USDT.\nالتسعير التلقائي ما زال متوقفاً؛ فعّله من لوحة Binance عند رغبتك.", reply_markup=admin_keyboard())
+            return
         if step == "botstore_name":
             data["customer_name"] = txt[:100]
             data["step"] = "botstore_type"
@@ -892,6 +1055,7 @@ async def main():
         raise RuntimeError("ADMIN_IDS غير مضبوط. ضع Telegram user ID واحداً على الأقل.")
     prepare_database()
     await init_db()
+    await init_binance_pricing()
     await init_product_prices({**PRODUCTS, **UC_PRODUCTS})
     await init_product_statuses({**PRODUCTS, **UC_PRODUCTS})
     global PRODUCT_STATUS
@@ -939,10 +1103,14 @@ async def main():
     dp.callback_query.register(on_reply, F.data.startswith("reply:"))
     dp.callback_query.register(on_broadcast, F.data == "broadcast")
 
+    dp.callback_query.register(on_binance_action, F.data.startswith("binance:"))
+
     log.info("%s is running", STORE_NAME)
+    updater_task = asyncio.create_task(binance_hourly_updater())
     try:
         await dp.start_polling(bot, close_bot_session=True)
     finally:
+        updater_task.cancel()
         await bot.session.close()
 
 async def admin_start(m: Message):
