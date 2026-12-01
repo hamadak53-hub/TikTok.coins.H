@@ -25,7 +25,7 @@ from db import (
     init_binance_pricing, get_binance_pricing_settings, set_binance_margin,
     set_binance_rate, get_product_supplier_costs, set_product_supplier_cost,
     toggle_product_auto_price, save_binance_product_price,
-    complete_order_shipment
+    complete_order_shipment, add_usdt_purchase, get_usdt_weighted_average
 )
 
 logging.basicConfig(level=logging.INFO)
@@ -378,7 +378,10 @@ async def on_admin(c: CallbackQuery):
         costs = await get_product_supplier_costs()
         rate = f"{settings[1]:.4f}" if settings and settings[1] else "لم يتم الجلب بعد"
         updated = settings[2] if settings and settings[2] else "—"
+        avg = await get_usdt_weighted_average()
+        avg_text = f"{avg[2]:.4f} جنيه" if avg and avg[2] is not None else "لم تسجل مشتريات بعد"
         rows = [
+            [InlineKeyboardButton(text="💵 تسجيل شراء USDT", callback_data="binance:purchase")],
             [InlineKeyboardButton(text="🔄 تحديث سعر Binance الآن", callback_data="binance:refresh")],
             [InlineKeyboardButton(text="⚙️ تعديل هامش الربح", callback_data="binance:margin")],
         ]
@@ -391,7 +394,7 @@ async def on_admin(c: CallbackQuery):
             if cost is not None:
                 rows.append([InlineKeyboardButton(text=("⏸ إيقاف" if enabled else "▶️ تفعيل") + f" تلقائي {p['coins']:,}", callback_data=f"binance:toggle:{p['code']}")])
         await c.message.answer(
-            f"📈 تسعير Binance P2P\nسعر USDT: {rate} جنيه\nالهامش: {settings[0] if settings else 10}%\nالتحديث التلقائي: كل 15 دقيقة\nآخر تحديث: {updated}\n\n"
+            f"📈 تسعير Binance P2P\nسعر السوق: {rate} جنيه\nمتوسط تكلفة شرائك: {avg_text}\nالهامش: {settings[0] if settings else 10}%\nالتحديث التلقائي: كل 15 دقيقة\nآخر تحديث: {updated}\n\n"
             "اضغط على الباقة لتسجيل تكلفة المورد بالدولار. التفعيل التلقائي منفصل لكل باقة.",
             reply_markup=with_cancel(rows))
     elif section == "prices":
@@ -410,7 +413,14 @@ async def on_binance_action(c: CallbackQuery):
         return
     parts = c.data.split(":")
     action = parts[1]
-    if action == "refresh":
+    if action == "purchase":
+        pending[c.from_user.id] = {"step": "usdt_purchase"}
+        await c.message.answer(
+            "أرسل كمية USDT وسعر شراء الدولار الواحد بالجنيه، مفصولين بمسافة.\n"
+            "مثال: 100 50.25",
+            reply_markup=cancel_markup())
+        await c.answer()
+    elif action == "refresh":
         await c.answer("جاري جلب السعر وتحديث الباقات...")
         result = await update_binance_prices()
         await c.message.answer(result, reply_markup=admin_keyboard())
@@ -483,13 +493,15 @@ async def fetch_binance_p2p_rate():
 
 async def update_binance_prices():
     try:
-        rate = await fetch_binance_p2p_rate()
+        market_rate = await fetch_binance_p2p_rate()
         settings = await get_binance_pricing_settings()
         margin = float(settings[0]) if settings else 10.0
         previous_rate = settings[1] if settings else None
-        if previous_rate and abs(rate - float(previous_rate)) / float(previous_rate) > 0.20:
-            raise ValueError(f"تغير السعر بأكثر من 20%؛ تم إيقاف التحديث للحماية. السعر الجديد: {rate:.4f}")
-        await set_binance_rate(rate)
+        if previous_rate and abs(market_rate - float(previous_rate)) / float(previous_rate) > 0.20:
+            raise ValueError(f"تغير سعر السوق بأكثر من 20%؛ تم إيقاف التحديث للحماية. السعر الجديد: {market_rate:.4f}")
+        await set_binance_rate(market_rate)
+        purchases = await get_usdt_weighted_average()
+        rate = float(purchases[2]) if purchases and purchases[2] is not None else market_rate
         costs = await get_product_supplier_costs()
         updated = 0
         for product in list(PRODUCTS.values()) + list(UC_PRODUCTS.values()):
@@ -503,7 +515,9 @@ async def update_binance_prices():
                 await save_binance_product_price(product["code"], old_price, new_price, cost, rate, margin)
                 product["price"] = new_price
                 updated += 1
-        return (f"✅ تم جلب سعر USDT: {rate:.4f} جنيه\n"
+        rate_source = "متوسط تكلفة شرائك" if purchases and purchases[2] is not None else "سعر Binance P2P (لا توجد مشتريات مسجلة)"
+        return (f"✅ سعر السوق: {market_rate:.4f} جنيه\n"
+                f"سعر الحساب المستخدم ({rate_source}): {rate:.4f} جنيه\n"
                 f"الهامش: {margin:g}%\nالباقات التي تغير سعرها: {updated}")
     except Exception as exc:
         log.exception("Binance P2P pricing update failed")
@@ -847,6 +861,26 @@ async def on_text(m: Message):
     data = pending.get(uid)
     if data:
         step = data.get("step")
+        if step == "usdt_purchase" and is_admin(uid):
+            try:
+                parts = txt.replace(",", ".").split()
+                if len(parts) != 2:
+                    raise ValueError
+                quantity, price = map(float, parts)
+                if not (0 < quantity <= 100000000 and 0 < price <= 1000000):
+                    raise ValueError
+            except ValueError:
+                await m.answer("صيغة غير صحيحة. أرسل الكمية ثم سعر شراء USDT بالجنيه. مثال: 100 50.25")
+                return
+            await add_usdt_purchase(quantity, price)
+            totals = await get_usdt_weighted_average()
+            pending.pop(uid, None)
+            await m.answer(
+                f"✅ تم تسجيل شراء {quantity:g} USDT بسعر {price:g} جنيه.\n"
+                f"إجمالي المشتريات المسجلة: {totals[0]:g} USDT\n"
+                f"متوسط تكلفة USDT المرجّح: {totals[2]:.4f} جنيه",
+                reply_markup=admin_keyboard())
+            return
         if step == "binance_margin" and is_admin(uid):
             try:
                 margin = float(txt.replace(",", "."))
