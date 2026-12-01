@@ -110,7 +110,7 @@ async def register_customer(user_id, username):
         """, (user_id, username))
         await db.commit()
 
-async def add_order(user_id, username, tiktok_id, product, payment_method, receipt_id):
+async def add_order(user_id, username, tiktok_id, product, payment_method, receipt_id, fulfillment_method=None):
     async with aiosqlite.connect(DB_PATH) as db:
         cur = await db.execute("""
             SELECT c.cost_usdt,
@@ -130,10 +130,10 @@ async def add_order(user_id, username, tiktok_id, product, payment_method, recei
             cost_egp = float(cost_row[0]) * float(cost_row[1])
         cur = await db.execute("""
         INSERT INTO orders(user_id, username, tiktok_id, product_code, coins,
-        price, payment_method, receipt_file_id, cost_egp)
-        VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
+        price, payment_method, receipt_file_id, cost_egp, fulfillment_method)
+        VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (user_id, username, tiktok_id, product["code"], product["coins"],
-              product["price"], payment_method, receipt_id, cost_egp))
+              product["price"], payment_method, receipt_id, cost_egp, fulfillment_method))
         await db.commit()
         return cur.lastrowid
 
