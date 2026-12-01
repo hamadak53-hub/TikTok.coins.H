@@ -54,6 +54,10 @@ async def init_db():
             await db.execute("ALTER TABLE orders ADD COLUMN shipped_by INTEGER")
         if "shipped_at" not in order_columns:
             await db.execute("ALTER TABLE orders ADD COLUMN shipped_at TEXT")
+        if "fulfillment_method" not in order_columns:
+            await db.execute("ALTER TABLE orders ADD COLUMN fulfillment_method TEXT")
+        if "verification_method" not in order_columns:
+            await db.execute("ALTER TABLE orders ADD COLUMN verification_method TEXT")
         await db.execute("""
         CREATE TABLE IF NOT EXISTS accounts (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -165,6 +169,23 @@ async def set_order_status(order_id, status):
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute("UPDATE orders SET status=? WHERE id=?", (status, order_id))
         await db.commit()
+
+async def set_order_fulfillment(order_id, fulfillment_method, verification_method):
+    allowed = {
+        "qr": ("QR Code", "QR"),
+        "phone_code": ("رقم الهاتف", "كود تحقق"),
+        "username_login": ("اسم المستخدم", "تسجيل دخول آمن"),
+    }
+    if fulfillment_method not in allowed:
+        raise ValueError("Invalid fulfillment method")
+    method_label, verification_label = allowed[fulfillment_method]
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute(
+            "UPDATE orders SET fulfillment_method=?, verification_method=? "
+            "WHERE id=? AND status IN ('paid','processing')",
+            (method_label, verification_label, int(order_id)))
+        await db.commit()
+        return cur.rowcount == 1
 
 async def complete_order_shipment(order_id, admin_id):
     """Atomically mark a paid/in-progress order as shipped exactly once."""
