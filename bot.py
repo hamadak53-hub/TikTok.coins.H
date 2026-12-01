@@ -26,7 +26,7 @@ from db import (
     set_binance_rate, get_product_supplier_costs, set_product_supplier_cost,
     toggle_product_auto_price, save_binance_product_price,
     complete_order_shipment, add_usdt_purchase, get_usdt_weighted_average,
-    set_order_fulfillment
+    reset_usdt_balance, set_order_fulfillment
 )
 
 logging.basicConfig(level=logging.INFO)
@@ -419,6 +419,7 @@ async def on_admin(c: CallbackQuery):
         avg_text = f"{avg[2]:.4f} جنيه" if avg and avg[2] is not None else "لم تسجل مشتريات بعد"
         rows = [
             [InlineKeyboardButton(text="💵 تسجيل شراء USDT", callback_data="binance:purchase")],
+            [InlineKeyboardButton(text="♻️ تصفير رصيد USDT", callback_data="binance:reset")],
             [InlineKeyboardButton(text="🔄 تحديث سعر Binance الآن", callback_data="binance:refresh")],
             [InlineKeyboardButton(text="⚙️ تعديل هامش الربح", callback_data="binance:margin")],
         ]
@@ -450,7 +451,24 @@ async def on_binance_action(c: CallbackQuery):
         return
     parts = c.data.split(":")
     action = parts[1]
-    if action == "purchase":
+    if action == "reset":
+        await c.message.answer(
+            "⚠️ تأكيد تصفير رصيد USDT؟\n"
+            "سيتم بدء حساب الرصيد ومتوسط التكلفة من الصفر للمشتريات القادمة فقط. "
+            "سجل المشتريات السابق سيظل محفوظاً ولن يُحذف.",
+            reply_markup=kb([
+                [InlineKeyboardButton(text="✅ تأكيد التصفير", callback_data="binance:reset_confirm")],
+                [InlineKeyboardButton(text="↩️ إلغاء", callback_data="admin:binance")]
+            ]))
+        await c.answer()
+    elif action == "reset_confirm":
+        await reset_usdt_balance()
+        await c.answer("تم تصفير الرصيد.")
+        await c.message.answer(
+            "✅ تم تصفير رصيد USDT بنجاح.\n"
+            "سجل المشتريات السابق محفوظ، وأي شراء جديد سيبدأ متوسط تكلفة جديداً من الصفر.",
+            reply_markup=admin_keyboard())
+    elif action == "purchase":
         pending[c.from_user.id] = {"step": "usdt_purchase"}
         await c.message.answer(
             "أرسل كمية USDT وسعر شراء الدولار الواحد بالجنيه، مفصولين بمسافة.\n"
