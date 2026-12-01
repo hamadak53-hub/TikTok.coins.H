@@ -461,6 +461,36 @@ async def init_binance_pricing():
         )""")
         await db.commit()
 
+async def add_usdt_purchase(quantity_usdt, price_egp):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("""
+        CREATE TABLE IF NOT EXISTS usdt_purchase_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            quantity_usdt REAL NOT NULL CHECK(quantity_usdt > 0),
+            price_egp REAL NOT NULL CHECK(price_egp > 0),
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        )""")
+        await db.execute(
+            "INSERT INTO usdt_purchase_history(quantity_usdt, price_egp) VALUES(?,?)",
+            (float(quantity_usdt), float(price_egp)))
+        await db.commit()
+
+async def get_usdt_weighted_average():
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("""
+        CREATE TABLE IF NOT EXISTS usdt_purchase_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            quantity_usdt REAL NOT NULL CHECK(quantity_usdt > 0),
+            price_egp REAL NOT NULL CHECK(price_egp > 0),
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        )""")
+        cur = await db.execute("""
+        SELECT SUM(quantity_usdt), SUM(quantity_usdt * price_egp),
+               SUM(quantity_usdt * price_egp) / NULLIF(SUM(quantity_usdt), 0)
+        FROM usdt_purchase_history
+        """)
+        return await cur.fetchone()
+
 async def get_binance_pricing_settings():
     async with aiosqlite.connect(DB_PATH) as db:
         cur = await db.execute(
