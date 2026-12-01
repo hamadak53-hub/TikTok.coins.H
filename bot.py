@@ -19,6 +19,7 @@ from db import (
     add_account_submission, get_pending_account_submissions, review_account_submission,
     init_product_prices, get_product_prices, set_product_price,
     init_product_quantities, get_product_quantities, set_product_quantity,
+    get_customer_orders, get_financial_stats, set_order_status,
     init_product_statuses, get_product_statuses, set_product_status,
     add_custom_product, get_custom_products, delete_custom_product,
     init_binance_pricing, get_binance_pricing_settings, set_binance_margin,
@@ -47,6 +48,7 @@ def home():
         [InlineKeyboardButton(text="🎮 حسابات PUBG", callback_data="accounts:pubg")],
         [InlineKeyboardButton(text="🎵 حسابات TikTok", callback_data="accounts:tiktok")],
         [InlineKeyboardButton(text="💼 اعرض حسابك للبيع", callback_data="sellaccount")],
+        [InlineKeyboardButton(text="📦 طلباتي ومتابعتها", callback_data="myorders")],
         [InlineKeyboardButton(text="🤖 اطلب بوت لمتجرك", callback_data="botstore")],
         [InlineKeyboardButton(text="📞 الدعم", callback_data="support")],
         [InlineKeyboardButton(text="❌ إلغاء", callback_data="cancel")]
@@ -55,6 +57,7 @@ def home():
 def admin_keyboard():
     return kb([
         [InlineKeyboardButton(text="📊 الإحصائيات", callback_data="admin:stats")],
+        [InlineKeyboardButton(text="💹 الأرباح والحسابات", callback_data="admin:finance")],
         [InlineKeyboardButton(text="📦 الطلبات", callback_data="admin:orders"),
          InlineKeyboardButton(text="⏳ المعلقة", callback_data="admin:pending")],
         [InlineKeyboardButton(text="👥 العملاء", callback_data="admin:customers")],
@@ -121,6 +124,28 @@ async def start(message: Message):
         f"🖤 أهلاً بك في {STORE_NAME}\nمتجر شحن العملات وبيع الحسابات\n\nاختار الخدمة:",
         reply_markup=home())
 
+
+async def on_my_orders(c: CallbackQuery):
+    orders = await get_customer_orders(c.from_user.id, 10)
+    if not orders:
+        await c.message.answer("📭 لسه مفيش طلبات مسجلة لحسابك.", reply_markup=cancel_markup())
+        await c.answer()
+        return
+    labels = {
+        "pending": "⏳ بانتظار مراجعة الدفع",
+        "paid": "✅ تم تأكيد الدفع — بانتظار التنفيذ",
+        "processing": "🔄 جاري تنفيذ الطلب",
+        "completed": "🎉 مكتمل",
+        "rejected": "❌ مرفوض — تواصل مع الدعم"
+    }
+    for order in orders:
+        service = "PUBG UC" if str(order[4]).startswith("uc_") else "TikTok Coins"
+        await c.message.answer(
+            f"📦 طلب #{order[0]}\nالخدمة: {service}\nالكمية: {order[5]:,}\n"
+            f"المبلغ: {order[6]} جنيه\nالحالة: {labels.get(order[9], order[9])}\n"
+            f"التاريخ: {order[10]}",
+            reply_markup=cancel_markup())
+    await c.answer()
 
 async def on_home(c: CallbackQuery):
     uid = c.from_user.id
@@ -314,8 +339,20 @@ async def on_admin(c: CallbackQuery):
             await c.message.answer("لا توجد طلبات.")
         for o in orders:
             await c.message.answer(
-                f"طلب #{o[0]}\nالعميل: {o[1]}\nTikTok: @{o[3]}\nالكمية: {o[5]} Coins\nالسعر: {o[6]} جنيه\nالدفع: {o[7]}\nالحالة: {o[9]}",
-                reply_markup=receipt_buttons(o[0], o[1]) if o[9] == "pending" else None)
+                f"طلب #{o[0]}\nالعميل: {o[1]}\nالمعرف: {o[3]}\nالكمية: {o[5]}\nالسعر: {o[6]} جنيه\nالدفع: {o[7]}\nالحالة: {o[9]}",
+                reply_markup=(receipt_buttons(o[0], o[1]) if o[9] == "pending" else
+                    kb([[InlineKeyboardButton(text="🔄 بدء التنفيذ", callback_data=f"orderstatus:{o[0]}:processing")],
+                        [InlineKeyboardButton(text="✅ إنهاء الطلب", callback_data=f"orderstatus:{o[0]}:completed")]]) if o[9] in ("paid", "processing") else None))
+    elif section == "finance":
+        f = await get_financial_stats()
+        await c.message.answer(
+            "💹 الحسابات المالية (طلبات الشحن المدفوعة)\n"
+            f"إجمالي الإيرادات: {f['revenue']:.2f} جنيه\n"
+            f"التكلفة المسجلة: {f['known_cost']:.2f} جنيه\n"
+            f"الربح المحسوب على الطلبات ذات التكلفة المسجلة: {f['known_profit']:.2f} جنيه\n"
+            f"الطلبات المدفوعة: {f['paid_orders']}\n"
+            f"طلبات بدون تكلفة مورد محفوظة: {f['unknown_cost_orders']}\n\n"
+            "ملاحظة: الطلبات القديمة أو الباقات التي لم تكن لها تكلفة مورد وقت الطلب لا يمكن حساب ربحها بدقة.")
     elif section == "customers":
         customers = await get_customers(1000)
         await c.message.answer(f"👥 عدد العملاء المسجلين: {len(customers)}")
@@ -690,6 +727,27 @@ async def on_approval(c: CallbackQuery):
         pass
     await c.message.answer(status_text)
     await c.answer("تم تحديث الطلب.")
+
+async def on_order_status(c: CallbackQuery):
+    if not is_admin(c.from_user.id):
+        await c.answer("غير مسموح لك.", show_alert=True)
+        return
+    _, raw_id, new_status = c.data.split(":")
+    if new_status not in ("processing", "completed"):
+        await c.answer("حالة غير مسموحة.", show_alert=True)
+        return
+    order = await get_order(int(raw_id))
+    if not order or order[9] not in ("paid", "processing"):
+        await c.answer("الطلب غير موجود أو لا يمكن تحديث حالته.", show_alert=True)
+        return
+    await set_order_status(int(raw_id), new_status)
+    status_text = "🔄 بدأ تنفيذ طلبك" if new_status == "processing" else "🎉 تم اكتمال طلبك"
+    try:
+        await c.bot.send_message(order[1], f"{status_text} رقم #{raw_id} في HAMO STORE.")
+    except Exception:
+        log.exception("Could not notify customer about order status")
+    await c.message.answer(f"✅ تم تحديث حالة الطلب #{raw_id}.")
+    await c.answer("تم التحديث.")
 
 async def on_reply(c: CallbackQuery):
     if not is_admin(c.from_user.id):
@@ -1143,6 +1201,8 @@ async def main():
     dp.callback_query.register(on_buy_account, F.data.startswith("buyacc:"))
     dp.callback_query.register(on_support, F.data == "support")
     dp.callback_query.register(on_admin, F.data.startswith("admin:"))
+    dp.callback_query.register(on_my_orders, F.data == "myorders")
+    dp.callback_query.register(on_order_status, F.data.startswith("orderstatus:"))
     dp.callback_query.register(on_price, F.data.startswith("price:"))
     dp.callback_query.register(on_product_toggle, F.data.startswith("producttoggle:"))
     dp.callback_query.register(on_quantity_edit, F.data.startswith("quantity:"))
