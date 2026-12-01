@@ -18,6 +18,7 @@ from db import (
     get_account_requests, set_account_status, save_support_message,
     add_account_submission, get_pending_account_submissions, review_account_submission,
     init_product_prices, get_product_prices, set_product_price,
+    init_product_quantities, get_product_quantities, set_product_quantity,
     init_product_statuses, get_product_statuses, set_product_status,
     add_custom_product, get_custom_products, delete_custom_product,
     init_binance_pricing, get_binance_pricing_settings, set_binance_margin,
@@ -329,7 +330,9 @@ async def on_admin(c: CallbackQuery):
             label = "🟢 ظاهر" if enabled else "⚫ مخفي"
             rows.append([InlineKeyboardButton(text=f"{label} | PUBG {p['coins']:,} UC", callback_data=f"producttoggle:{p['code']}")])
         for p in list(PRODUCTS.values()) + list(UC_PRODUCTS.values()):
-            rows.append([InlineKeyboardButton(text=f"🗑 حذف {p['coins']:,} ({'TikTok' if p['code'] in PRODUCTS else 'PUBG'})", callback_data=f"productdelete:{p['code']}")])
+            service = "TikTok" if p["code"] in PRODUCTS else "PUBG"
+            rows.append([InlineKeyboardButton(text=f"✏️ تعديل العدد {service} {p['coins']:,}", callback_data=f"quantity:{p['code']}")])
+            rows.append([InlineKeyboardButton(text=f"🗑 حذف {p['coins']:,} ({service})", callback_data=f"productdelete:{p['code']}")])
         rows.insert(0, [InlineKeyboardButton(text="➕ إضافة باقة جديدة", callback_data="productadd")])
         await c.message.answer("🧰 إدارة المنتجات\nاضغط على ظاهر/مخفي لتغيير العرض. للحذف اضغط زر الحذف ثم أكد. الطلبات القديمة تظل محفوظة.", reply_markup=with_cancel(rows))
     elif section == "binance":
@@ -547,6 +550,24 @@ async def on_price(c: CallbackQuery):
         f"✏️ تعديل سعر {service} {product['coins']:,}\nالسعر الحالي: {product['price']} جنيه\nأرسل السعر الجديد بالجنيه المصري (أرقام فقط):",
         reply_markup=cancel_markup()
     )
+    await c.answer()
+
+
+async def on_quantity_edit(c: CallbackQuery):
+    if not is_admin(c.from_user.id):
+        await c.answer("غير مسموح لك.", show_alert=True)
+        return
+    code = c.data.split(":", 1)[1]
+    product = PRODUCTS.get(code) or UC_PRODUCTS.get(code)
+    if not product:
+        await c.answer("الباقة غير موجودة.", show_alert=True)
+        return
+    pending[c.from_user.id] = {"step": "quantity_edit", "code": code}
+    service = "TikTok" if code in PRODUCTS else "PUBG UC"
+    await c.message.answer(
+        f"✏️ تعديل عدد {service}\nالعدد الحالي: {product['coins']:,}\n"
+        "أرسل العدد الجديد بالأرقام فقط:",
+        reply_markup=cancel_markup())
     await c.answer()
 
 
@@ -804,6 +825,30 @@ async def on_text(m: Message):
             pending.pop(uid, None)
             await m.answer(f"✅ تمت إضافة باقة {'TikTok' if category == 'tiktok' else 'PUBG'}: {quantity:,} — {price} جنيه. أصبحت ظاهرة للعملاء.", reply_markup=admin_keyboard())
             return
+        if step == "quantity_edit" and is_admin(uid):
+            try:
+                new_quantity = int(txt.replace(",", "").replace("٬", "").replace("،", ""))
+                if new_quantity <= 0 or new_quantity > 1000000000:
+                    raise ValueError
+            except ValueError:
+                await m.answer("العدد غير صحيح. أرسل رقماً أكبر من صفر.", reply_markup=cancel_markup())
+                return
+            code = data["code"]
+            product = PRODUCTS.get(code) or UC_PRODUCTS.get(code)
+            if not product:
+                pending.pop(uid, None)
+                await m.answer("الباقة غير موجودة.")
+                return
+            await set_product_quantity(code, new_quantity)
+            old_quantity = product["coins"]
+            product["coins"] = new_quantity
+            pending.pop(uid, None)
+            service = "TikTok" if code in PRODUCTS else "PUBG UC"
+            await m.answer(
+                f"✅ تم تعديل باقة {service} من {old_quantity:,} إلى {new_quantity:,}.\n"
+                "العدد محفوظ وسيظهر للعملاء بعد التحديث.",
+                reply_markup=admin_keyboard())
+            return
         if step == "price_edit" and is_admin(uid):
             try:
                 new_price = int(txt)
@@ -1059,6 +1104,7 @@ async def main():
     await init_db()
     await init_binance_pricing()
     await init_product_prices({**PRODUCTS, **UC_PRODUCTS})
+    await init_product_quantities({**PRODUCTS, **UC_PRODUCTS})
     await init_product_statuses({**PRODUCTS, **UC_PRODUCTS})
     global PRODUCT_STATUS
     PRODUCT_STATUS = await get_product_statuses()
@@ -1070,6 +1116,11 @@ async def main():
         product = PRODUCTS.get(code) or UC_PRODUCTS.get(code)
         if product:
             product["price"] = price
+    saved_quantities = await get_product_quantities()
+    for code, quantity in saved_quantities.items():
+        product = PRODUCTS.get(code) or UC_PRODUCTS.get(code)
+        if product:
+            product["coins"] = quantity
     bot = Bot(BOT_TOKEN)
     dp = Dispatcher()
 
@@ -1094,6 +1145,7 @@ async def main():
     dp.callback_query.register(on_admin, F.data.startswith("admin:"))
     dp.callback_query.register(on_price, F.data.startswith("price:"))
     dp.callback_query.register(on_product_toggle, F.data.startswith("producttoggle:"))
+    dp.callback_query.register(on_quantity_edit, F.data.startswith("quantity:"))
     dp.callback_query.register(on_product_add, F.data == "productadd")
     dp.callback_query.register(on_product_delete, F.data.startswith("productdelete:"))
     dp.callback_query.register(on_product_delete_confirm, F.data.startswith("productdelconfirm:"))
