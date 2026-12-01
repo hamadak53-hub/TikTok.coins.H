@@ -518,12 +518,36 @@ async def get_usdt_weighted_average():
             price_egp REAL NOT NULL CHECK(price_egp > 0),
             created_at TEXT DEFAULT CURRENT_TIMESTAMP
         )""")
+        await db.execute("""
+        CREATE TABLE IF NOT EXISTS usdt_inventory_state (
+            id INTEGER PRIMARY KEY CHECK(id=1),
+            reset_after_purchase_id INTEGER NOT NULL DEFAULT 0
+        )""")
+        await db.execute("INSERT OR IGNORE INTO usdt_inventory_state(id, reset_after_purchase_id) VALUES(1, 0)")
         cur = await db.execute("""
         SELECT SUM(quantity_usdt), SUM(quantity_usdt * price_egp),
                SUM(quantity_usdt * price_egp) / NULLIF(SUM(quantity_usdt), 0)
         FROM usdt_purchase_history
+        WHERE id > (SELECT reset_after_purchase_id FROM usdt_inventory_state WHERE id=1)
         """)
         return await cur.fetchone()
+
+async def reset_usdt_balance():
+    """Zero the active USDT balance while preserving the complete purchase history."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("""
+        CREATE TABLE IF NOT EXISTS usdt_inventory_state (
+            id INTEGER PRIMARY KEY CHECK(id=1),
+            reset_after_purchase_id INTEGER NOT NULL DEFAULT 0
+        )""")
+        cur = await db.execute("SELECT COALESCE(MAX(id), 0) FROM usdt_purchase_history")
+        last_id = (await cur.fetchone())[0]
+        await db.execute("""
+        INSERT INTO usdt_inventory_state(id, reset_after_purchase_id) VALUES(1, ?)
+        ON CONFLICT(id) DO UPDATE SET reset_after_purchase_id=excluded.reset_after_purchase_id
+        """, (int(last_id),))
+        await db.commit()
+        return int(last_id)
 
 async def get_binance_pricing_settings():
     async with aiosqlite.connect(DB_PATH) as db:
