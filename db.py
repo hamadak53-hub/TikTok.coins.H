@@ -113,7 +113,13 @@ async def register_customer(user_id, username):
 async def add_order(user_id, username, tiktok_id, product, payment_method, receipt_id):
     async with aiosqlite.connect(DB_PATH) as db:
         cur = await db.execute("""
-            SELECT c.cost_usdt, s.p2p_rate
+            SELECT c.cost_usdt,
+                   COALESCE(
+                       (SELECT SUM(quantity_usdt * price_egp) /
+                               NULLIF(SUM(quantity_usdt), 0)
+                        FROM usdt_purchase_history),
+                       s.p2p_rate
+                   )
             FROM product_supplier_costs c
             LEFT JOIN binance_pricing_settings s ON s.id=1
             WHERE c.product_code=?
@@ -463,6 +469,13 @@ async def init_binance_pricing():
         INSERT OR IGNORE INTO binance_pricing_settings(id, margin_percent)
         VALUES(1, 10)
         """)
+        await db.execute("""
+        CREATE TABLE IF NOT EXISTS usdt_purchase_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            quantity_usdt REAL NOT NULL CHECK(quantity_usdt > 0),
+            price_egp REAL NOT NULL CHECK(price_egp > 0),
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        )""")
         await db.execute("""
         CREATE TABLE IF NOT EXISTS product_supplier_costs (
             product_code TEXT PRIMARY KEY,
