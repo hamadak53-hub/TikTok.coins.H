@@ -25,7 +25,8 @@ from db import (
     init_binance_pricing, get_binance_pricing_settings, set_binance_margin,
     set_binance_rate, get_product_supplier_costs, set_product_supplier_cost,
     toggle_product_auto_price, save_binance_product_price,
-    complete_order_shipment, add_usdt_purchase, get_usdt_weighted_average
+    complete_order_shipment, add_usdt_purchase, get_usdt_weighted_average,
+    set_order_fulfillment
 )
 
 logging.basicConfig(level=logging.INFO)
@@ -342,8 +343,13 @@ async def on_admin(c: CallbackQuery):
             await c.message.answer(
                 f"طلب #{o[0]}\nالعميل: {o[1]}\nالمعرف: {o[3]}\nالكمية: {o[5]}\nالسعر: {o[6]} جنيه\nالدفع: {o[7]}\nالحالة: {o[9]}",
                 reply_markup=(receipt_buttons(o[0], o[1]) if o[9] == "pending" else
-                    kb([[InlineKeyboardButton(text="🔄 بدء التنفيذ", callback_data=f"orderstatus:{o[0]}:processing")],
-                        [InlineKeyboardButton(text="🚚 تم الشحن للعميل", callback_data=f"orderstatus:{o[0]}:completed")]]) if o[9] in ("paid", "processing") else None))
+                    kb([
+                        [InlineKeyboardButton(text="📷 تنفيذ عبر QR", callback_data=f"fulfill:{o[0]}:qr")],
+                        [InlineKeyboardButton(text="📱 رقم الهاتف + كود", callback_data=f"fulfill:{o[0]}:phone_code")],
+                        [InlineKeyboardButton(text="👤 يوزر + كلمة مرور (خارج البوت)", callback_data=f"fulfill:{o[0]}:username_login")],
+                        [InlineKeyboardButton(text="🔄 بدء التنفيذ", callback_data=f"orderstatus:{o[0]}:processing")],
+                        [InlineKeyboardButton(text="🚚 تم الشحن للعميل", callback_data=f"orderstatus:{o[0]}:completed")]
+                    ]) if o[9] in ("paid", "processing") else None))
     elif section == "finance":
         f = await get_financial_stats()
         await c.message.answer(
@@ -743,6 +749,46 @@ async def on_approval(c: CallbackQuery):
         pass
     await c.message.answer(status_text)
     await c.answer("تم تحديث الطلب.")
+
+async def on_fulfillment_method(c: CallbackQuery):
+    if not is_admin(c.from_user.id):
+        await c.answer("غير مسموح لك.", show_alert=True)
+        return
+    try:
+        _, raw_id, method = c.data.split(":")
+        order_id = int(raw_id)
+    except (ValueError, IndexError):
+        await c.answer("اختيار غير صحيح.", show_alert=True)
+        return
+    labels = {
+        "qr": ("QR Code", "📷 تنفيذ عبر QR Code"),
+        "phone_code": ("رقم الهاتف + كود تحقق", "📱 رقم الهاتف وإرسال كود تحقق"),
+        "username_login": ("اسم المستخدم + كلمة مرور خارج البوت", "👤 اسم المستخدم وتسجيل دخول آمن"),
+    }
+    if method not in labels:
+        await c.answer("طريقة غير معروفة.", show_alert=True)
+        return
+    order = await get_order(order_id)
+    if not order or not str(order[4]).startswith("coins_") and not order[4] in PRODUCTS:
+        await c.answer("هذا الاختيار مخصص لطلبات TikTok.", show_alert=True)
+        return
+    if not await set_order_fulfillment(order_id, method, labels[method][0]):
+        await c.answer("لا يمكن تعديل طريقة تنفيذ هذا الطلب في حالته الحالية.", show_alert=True)
+        return
+    customer_message = (
+        f"🛠 تم تحديد طريقة تنفيذ طلب TikTok رقم #{order_id}: {labels[method][1]}.\n"
+        "لو احتجنا كود تحقق، سنطلبه منك وقت التنفيذ فقط. لا ترسل كلمة المرور أو كود التحقق في المحادثة؛ "
+        "استخدم مسار تسجيل الدخول الآمن عند الحاجة."
+    )
+    try:
+        await c.bot.send_message(order[1], customer_message)
+    except Exception:
+        log.exception("Could not notify customer about selected fulfillment method")
+    await c.message.answer(
+        f"✅ تم تحديد طريقة التنفيذ للطلب #{order_id}: {labels[method][0]}.\n"
+        "تنبيه: لا يتم حفظ كلمات المرور أو أكواد التحقق في قاعدة بيانات البوت."
+    )
+    await c.answer("تم حفظ طريقة التنفيذ.")
 
 async def on_order_status(c: CallbackQuery):
     if not is_admin(c.from_user.id):
@@ -1294,6 +1340,7 @@ async def main():
     dp.callback_query.register(on_support, F.data == "support")
     dp.callback_query.register(on_admin, F.data.startswith("admin:"))
     dp.callback_query.register(on_my_orders, F.data == "myorders")
+    dp.callback_query.register(on_fulfillment_method, F.data.startswith("fulfill:"))
     dp.callback_query.register(on_order_status, F.data.startswith("orderstatus:"))
     dp.callback_query.register(on_order_complete, F.data.startswith("ordercomplete:"))
     dp.callback_query.register(on_price, F.data.startswith("price:"))
