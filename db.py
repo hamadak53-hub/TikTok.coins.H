@@ -17,6 +17,11 @@ async def init_db():
             price INTEGER NOT NULL
         )""")
         await db.execute("""
+        CREATE TABLE IF NOT EXISTS product_quantities (
+            product_code TEXT PRIMARY KEY,
+            coins INTEGER NOT NULL
+        )""")
+        await db.execute("""
         CREATE TABLE IF NOT EXISTS product_status (
             product_code TEXT PRIMARY KEY,
             enabled INTEGER NOT NULL DEFAULT 1
@@ -232,6 +237,30 @@ async def init_product_prices(products):
             await db.execute("INSERT OR IGNORE INTO product_prices(product_code, price) VALUES(?, ?)", (code, int(product["price"])))
         await db.commit()
 
+async def init_product_quantities(products):
+    async with aiosqlite.connect(DB_PATH) as db:
+        for code, product in products.items():
+            await db.execute(
+                "INSERT OR IGNORE INTO product_quantities(product_code, coins) VALUES(?, ?)",
+                (code, int(product["coins"])))
+        await db.commit()
+
+async def get_product_quantities():
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute("SELECT product_code, coins FROM product_quantities")
+        return {code: coins for code, coins in await cur.fetchall()}
+
+async def set_product_quantity(product_code, coins):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("""
+        INSERT INTO product_quantities(product_code, coins) VALUES(?, ?)
+        ON CONFLICT(product_code) DO UPDATE SET coins=excluded.coins
+        """, (product_code, int(coins)))
+        await db.execute(
+            "UPDATE custom_products SET coins=? WHERE product_code=?",
+            (int(coins), product_code))
+        await db.commit()
+
 async def get_product_prices():
     async with aiosqlite.connect(DB_PATH) as db:
         cur = await db.execute("SELECT product_code, price FROM product_prices")
@@ -274,6 +303,7 @@ async def delete_custom_product(product_code):
         await db.execute("DELETE FROM custom_products WHERE product_code=?", (product_code,))
         await db.execute("DELETE FROM product_prices WHERE product_code=?", (product_code,))
         await db.execute("DELETE FROM product_status WHERE product_code=?", (product_code,))
+        await db.execute("DELETE FROM product_quantities WHERE product_code=?", (product_code,))
         await db.commit()
 
 async def get_product_statuses():
