@@ -47,6 +47,11 @@ async def init_db():
             created_at TEXT DEFAULT CURRENT_TIMESTAMP
         )""")
         await db.execute("""
+        columns = await db.execute("PRAGMA table_info(orders)")
+        order_columns = {row[1] for row in await columns.fetchall()}
+        if "cost_egp" not in order_columns:
+            await db.execute("ALTER TABLE orders ADD COLUMN cost_egp REAL")
+        await db.execute("""
         CREATE TABLE IF NOT EXISTS accounts (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             category TEXT NOT NULL,
@@ -101,13 +106,52 @@ async def register_customer(user_id, username):
 async def add_order(user_id, username, tiktok_id, product, payment_method, receipt_id):
     async with aiosqlite.connect(DB_PATH) as db:
         cur = await db.execute("""
+            SELECT c.cost_usdt, s.p2p_rate
+            FROM product_supplier_costs c
+            LEFT JOIN binance_pricing_settings s ON s.id=1
+            WHERE c.product_code=?
+        """, (product["code"],))
+        cost_row = await cur.fetchone()
+        cost_egp = None
+        if cost_row and cost_row[0] is not None and cost_row[1] is not None:
+            cost_egp = float(cost_row[0]) * float(cost_row[1])
+        cur = await db.execute("""
         INSERT INTO orders(user_id, username, tiktok_id, product_code, coins,
-        price, payment_method, receipt_file_id)
-        VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+        price, payment_method, receipt_file_id, cost_egp)
+        VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (user_id, username, tiktok_id, product["code"], product["coins"],
-              product["price"], payment_method, receipt_id))
+              product["price"], payment_method, receipt_id, cost_egp))
         await db.commit()
         return cur.lastrowid
+
+async def get_customer_orders(user_id, limit=10):
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute(
+            "SELECT * FROM orders WHERE user_id=? ORDER BY id DESC LIMIT ?",
+            (user_id, limit))
+        return await cur.fetchall()
+
+async def get_financial_stats():
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute("""
+            SELECT
+                COALESCE(SUM(CASE WHEN status IN ('paid','processing','completed')
+                                  THEN price ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN status IN ('paid','processing','completed')
+                                  AND cost_egp IS NOT NULL THEN cost_egp ELSE 0 END), 0),
+                SUM(CASE WHEN status IN ('paid','processing','completed')
+                         AND cost_egp IS NULL THEN 1 ELSE 0 END),
+                COUNT(CASE WHEN status IN ('paid','processing','completed') THEN 1 END)
+            FROM orders
+        """)
+        revenue, known_cost, unknown_cost_orders, paid_orders = await cur.fetchone()
+        return {
+            "revenue": float(revenue or 0),
+            "known_cost": float(known_cost or 0),
+            "known_profit": float((revenue or 0) - (known_cost or 0)),
+            "unknown_cost_orders": int(unknown_cost_orders or 0),
+            "paid_orders": int(paid_orders or 0),
+        }
 
 async def get_order(order_id):
     async with aiosqlite.connect(DB_PATH) as db:
