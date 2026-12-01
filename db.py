@@ -46,7 +46,6 @@ async def init_db():
             status TEXT NOT NULL DEFAULT 'pending',
             created_at TEXT DEFAULT CURRENT_TIMESTAMP
         )""")
-        await db.execute("""
         columns = await db.execute("PRAGMA table_info(orders)")
         order_columns = {row[1] for row in await columns.fetchall()}
         if "cost_egp" not in order_columns:
