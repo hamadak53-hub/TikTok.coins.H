@@ -331,3 +331,107 @@ async def review_account_submission(submission_id, approve=False):
         await db.execute("UPDATE account_submissions SET status=? WHERE id=?", (status, submission_id))
         await db.commit()
         return {"user_id": row[0], "account_id": account_id, "status": status}
+
+
+# Binance P2P pricing configuration and per-product supplier costs.
+async def init_binance_pricing():
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("""
+        CREATE TABLE IF NOT EXISTS binance_pricing_settings (
+            id INTEGER PRIMARY KEY CHECK (id=1),
+            margin_percent REAL NOT NULL DEFAULT 10,
+            p2p_rate REAL,
+            rate_updated_at TEXT,
+            last_error TEXT
+        )""")
+        await db.execute("""
+        INSERT OR IGNORE INTO binance_pricing_settings(id, margin_percent)
+        VALUES(1, 10)
+        """)
+        await db.execute("""
+        CREATE TABLE IF NOT EXISTS product_supplier_costs (
+            product_code TEXT PRIMARY KEY,
+            cost_usdt REAL,
+            auto_enabled INTEGER NOT NULL DEFAULT 0
+        )""")
+        await db.execute("""
+        CREATE TABLE IF NOT EXISTS binance_price_audit (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            product_code TEXT NOT NULL,
+            old_price INTEGER NOT NULL,
+            new_price INTEGER NOT NULL,
+            cost_usdt REAL NOT NULL,
+            p2p_rate REAL NOT NULL,
+            margin_percent REAL NOT NULL,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        )""")
+        await db.commit()
+
+async def get_binance_pricing_settings():
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute(
+            "SELECT margin_percent, p2p_rate, rate_updated_at, last_error "
+            "FROM binance_pricing_settings WHERE id=1")
+        return await cur.fetchone()
+
+async def set_binance_margin(margin):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "UPDATE binance_pricing_settings SET margin_percent=?, last_error=NULL WHERE id=1",
+            (float(margin),))
+        await db.commit()
+
+async def set_binance_rate(rate, error=None):
+    async with aiosqlite.connect(DB_PATH) as db:
+        if error:
+            await db.execute(
+                "UPDATE binance_pricing_settings SET last_error=? WHERE id=1",
+                (str(error)[:500],))
+        else:
+            await db.execute(
+                "UPDATE binance_pricing_settings SET p2p_rate=?, rate_updated_at=CURRENT_TIMESTAMP, last_error=NULL WHERE id=1",
+                (float(rate),))
+        await db.commit()
+
+async def get_product_supplier_costs():
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute(
+            "SELECT product_code, cost_usdt, auto_enabled FROM product_supplier_costs")
+        return {code: {"cost_usdt": cost, "auto_enabled": bool(enabled)}
+                for code, cost, enabled in await cur.fetchall()}
+
+async def set_product_supplier_cost(product_code, cost_usdt):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("""
+        INSERT INTO product_supplier_costs(product_code, cost_usdt, auto_enabled)
+        VALUES(?,?,0)
+        ON CONFLICT(product_code) DO UPDATE SET cost_usdt=excluded.cost_usdt
+        """, (product_code, float(cost_usdt)))
+        await db.commit()
+
+async def toggle_product_auto_price(product_code):
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute(
+            "SELECT cost_usdt, auto_enabled FROM product_supplier_costs WHERE product_code=?",
+            (product_code,))
+        row = await cur.fetchone()
+        if not row or row[0] is None:
+            return None
+        enabled = 0 if row[1] else 1
+        await db.execute(
+            "UPDATE product_supplier_costs SET auto_enabled=? WHERE product_code=?",
+            (enabled, product_code))
+        await db.commit()
+        return bool(enabled)
+
+async def save_binance_product_price(product_code, old_price, new_price, cost, rate, margin):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("""
+        INSERT INTO product_prices(product_code, price) VALUES(?,?)
+        ON CONFLICT(product_code) DO UPDATE SET price=excluded.price
+        """, (product_code, int(new_price)))
+        await db.execute("""
+        INSERT INTO binance_price_audit(product_code,old_price,new_price,cost_usdt,p2p_rate,margin_percent)
+        VALUES(?,?,?,?,?,?)
+        """, (product_code, int(old_price), int(new_price), float(cost), float(rate), float(margin)))
+        await db.commit()
