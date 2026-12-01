@@ -24,7 +24,8 @@ from db import (
     add_custom_product, get_custom_products, delete_custom_product,
     init_binance_pricing, get_binance_pricing_settings, set_binance_margin,
     set_binance_rate, get_product_supplier_costs, set_product_supplier_cost,
-    toggle_product_auto_price, save_binance_product_price
+    toggle_product_auto_price, save_binance_product_price,
+    complete_order_shipment
 )
 
 logging.basicConfig(level=logging.INFO)
@@ -135,7 +136,7 @@ async def on_my_orders(c: CallbackQuery):
         "pending": "⏳ بانتظار مراجعة الدفع",
         "paid": "✅ تم تأكيد الدفع — بانتظار التنفيذ",
         "processing": "🔄 جاري تنفيذ الطلب",
-        "completed": "🎉 مكتمل",
+        "completed": "🚚 تم الشحن بنجاح",
         "rejected": "❌ مرفوض — تواصل مع الدعم"
     }
     for order in orders:
@@ -342,7 +343,7 @@ async def on_admin(c: CallbackQuery):
                 f"طلب #{o[0]}\nالعميل: {o[1]}\nالمعرف: {o[3]}\nالكمية: {o[5]}\nالسعر: {o[6]} جنيه\nالدفع: {o[7]}\nالحالة: {o[9]}",
                 reply_markup=(receipt_buttons(o[0], o[1]) if o[9] == "pending" else
                     kb([[InlineKeyboardButton(text="🔄 بدء التنفيذ", callback_data=f"orderstatus:{o[0]}:processing")],
-                        [InlineKeyboardButton(text="✅ إنهاء الطلب", callback_data=f"orderstatus:{o[0]}:completed")]]) if o[9] in ("paid", "processing") else None))
+                        [InlineKeyboardButton(text="🚚 تم الشحن للعميل", callback_data=f"orderstatus:{o[0]}:completed")]]) if o[9] in ("paid", "processing") else None))
     elif section == "finance":
         f = await get_financial_stats()
         await c.message.answer(
@@ -733,21 +734,77 @@ async def on_order_status(c: CallbackQuery):
         await c.answer("غير مسموح لك.", show_alert=True)
         return
     _, raw_id, new_status = c.data.split(":")
-    if new_status not in ("processing", "completed"):
+    if new_status == "completed":
+        order = await get_order(int(raw_id))
+        if not order or order[9] not in ("paid", "processing"):
+            await c.answer("الطلب غير موجود أو حالته لا تسمح بتأكيد الشحن.", show_alert=True)
+            return
+        await c.message.answer(
+            f"🚚 تأكيد شحن الطلب #{raw_id}\n"
+            f"الكمية: {order[5]:,}\nالمبلغ: {order[6]} جنيه\n"
+            "هل نفذت الشحن فعلياً للعميل؟",
+            reply_markup=kb([
+                [InlineKeyboardButton(text="✅ أؤكد، تم الشحن", callback_data=f"ordercomplete:{raw_id}")],
+                [InlineKeyboardButton(text="↩️ رجوع", callback_data="admin:orders")]
+            ]))
+        await c.answer("راجع بيانات الطلب قبل التأكيد.")
+        return
+    if new_status != "processing":
         await c.answer("حالة غير مسموحة.", show_alert=True)
         return
     order = await get_order(int(raw_id))
     if not order or order[9] not in ("paid", "processing"):
         await c.answer("الطلب غير موجود أو لا يمكن تحديث حالته.", show_alert=True)
         return
-    await set_order_status(int(raw_id), new_status)
-    status_text = "🔄 بدأ تنفيذ طلبك" if new_status == "processing" else "🎉 تم اكتمال طلبك"
+    await set_order_status(int(raw_id), "processing")
     try:
-        await c.bot.send_message(order[1], f"{status_text} رقم #{raw_id} في HAMO STORE.")
+        await c.bot.send_message(order[1], f"🔄 بدأ تنفيذ طلبك رقم #{raw_id} في HAMO STORE.")
     except Exception:
         log.exception("Could not notify customer about order status")
-    await c.message.answer(f"✅ تم تحديث حالة الطلب #{raw_id}.")
+    await c.message.answer(f"✅ تم تحديث حالة الطلب #{raw_id} إلى جاري التنفيذ.")
     await c.answer("تم التحديث.")
+
+
+async def on_order_complete(c: CallbackQuery):
+    if not is_admin(c.from_user.id):
+        await c.answer("غير مسموح لك.", show_alert=True)
+        return
+    raw_id = c.data.split(":", 1)[1]
+    try:
+        order_id = int(raw_id)
+    except ValueError:
+        await c.answer("رقم الطلب غير صحيح.", show_alert=True)
+        return
+    order = await complete_order_shipment(order_id, c.from_user.id)
+    if not order:
+        await c.answer("الطلب اتقفل بالفعل أو لم يعد في حالة تسمح بالشحن.", show_alert=True)
+        return
+    code = str(order[4])
+    service = "PUBG Mobile UC" if code.startswith("uc_") else "TikTok Coins"
+    target_label = "Player ID" if code.startswith("uc_") else "TikTok ID"
+    target_value = str(order[3])
+    shipped_at = order[13] if len(order) > 13 and order[13] else "تم تسجيله الآن"
+    customer_text = (
+        "🎉 تم شحن طلبك بنجاح!\n\n"
+        f"🧾 رقم الطلب: #{order[0]}\n"
+        f"🎮 الخدمة: {service}\n"
+        f"📦 الكمية: {order[5]:,}\n"
+        f"🆔 {target_label}: {target_value}\n"
+        f"💰 المبلغ: {order[6]} جنيه\n"
+        f"🕒 وقت التأكيد: {shipped_at}\n\n"
+        "شكراً لثقتك في HAMO STORE 🖤"
+    )
+    try:
+        await c.bot.send_message(order[1], customer_text)
+        notice = "وتم إرسال تأكيد الشحن للعميل."
+    except Exception:
+        log.exception("Could not notify customer about completed shipment")
+        notice = "لكن تعذر إرسال رسالة للعميل؛ راجع إمكانية مراسلته."
+    await c.message.answer(
+        f"✅ تم تسجيل شحن الطلب #{order_id} بنجاح.\n"
+        f"👤 الأدمن المنفذ: {c.from_user.id}\n{notice}",
+        reply_markup=admin_keyboard())
+    await c.answer("تم تسجيل الشحن.")
 
 async def on_reply(c: CallbackQuery):
     if not is_admin(c.from_user.id):
@@ -1203,6 +1260,7 @@ async def main():
     dp.callback_query.register(on_admin, F.data.startswith("admin:"))
     dp.callback_query.register(on_my_orders, F.data == "myorders")
     dp.callback_query.register(on_order_status, F.data.startswith("orderstatus:"))
+    dp.callback_query.register(on_order_complete, F.data.startswith("ordercomplete:"))
     dp.callback_query.register(on_price, F.data.startswith("price:"))
     dp.callback_query.register(on_product_toggle, F.data.startswith("producttoggle:"))
     dp.callback_query.register(on_quantity_edit, F.data.startswith("quantity:"))
