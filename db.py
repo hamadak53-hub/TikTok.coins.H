@@ -50,6 +50,10 @@ async def init_db():
         order_columns = {row[1] for row in await columns.fetchall()}
         if "cost_egp" not in order_columns:
             await db.execute("ALTER TABLE orders ADD COLUMN cost_egp REAL")
+        if "shipped_by" not in order_columns:
+            await db.execute("ALTER TABLE orders ADD COLUMN shipped_by INTEGER")
+        if "shipped_at" not in order_columns:
+            await db.execute("ALTER TABLE orders ADD COLUMN shipped_at TEXT")
         await db.execute("""
         CREATE TABLE IF NOT EXISTS accounts (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -161,6 +165,23 @@ async def set_order_status(order_id, status):
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute("UPDATE orders SET status=? WHERE id=?", (status, order_id))
         await db.commit()
+
+async def complete_order_shipment(order_id, admin_id):
+    """Atomically mark a paid/in-progress order as shipped exactly once."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("BEGIN IMMEDIATE")
+        cur = await db.execute(
+            """UPDATE orders
+               SET status='completed', shipped_by=?, shipped_at=CURRENT_TIMESTAMP
+               WHERE id=? AND status IN ('paid','processing')""",
+            (int(admin_id), int(order_id)))
+        if cur.rowcount != 1:
+            await db.rollback()
+            return None
+        cur = await db.execute("SELECT * FROM orders WHERE id=?", (int(order_id),))
+        order = await cur.fetchone()
+        await db.commit()
+        return order
 
 async def get_orders(limit=50, status=None):
     async with aiosqlite.connect(DB_PATH) as db:
