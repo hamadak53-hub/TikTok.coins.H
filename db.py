@@ -110,6 +110,13 @@ async def register_customer(user_id, username):
         """, (user_id, username))
         await db.commit()
 
+async def get_customer_count():
+    """Return the number of unique Telegram users registered with the bot."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute("SELECT COUNT(*) FROM customers")
+        row = await cur.fetchone()
+        return int(row[0] or 0)
+
 async def add_order(user_id, username, tiktok_id, product, payment_method, receipt_id, fulfillment_method=None):
     async with aiosqlite.connect(DB_PATH) as db:
         cur = await db.execute("""
