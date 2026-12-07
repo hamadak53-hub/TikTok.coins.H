@@ -12,7 +12,7 @@ from aiogram.exceptions import TelegramForbiddenError, TelegramBadRequest
 from config import BOT_TOKEN, ADMIN_IDS, STORE_NAME, DB_PATH
 from catalog import PRODUCTS, UC_PRODUCTS
 from db import (
-    init_db, register_customer, add_order, get_order, confirm_payment,
+    init_db, register_customer, get_customer_count, add_order, get_order, confirm_payment,
     reject_payment, get_orders, get_customers, get_dashboard_stats,
     add_account, get_accounts, get_account, request_account,
     get_account_requests, set_account_status, save_support_message,
@@ -122,7 +122,9 @@ async def start(message: Message):
     pending.pop(message.from_user.id, None)
     support_mode.discard(message.from_user.id)
     await register_customer(message.from_user.id, message.from_user.username)
+    customer_count = await get_customer_count()
     await message.answer(
+        f"👥 عدد مستخدمي البوت: {customer_count:,}\n\n"
         f"🖤 أهلاً بك في {STORE_NAME}\nمتجر شحن العملات وبيع الحسابات\n\nاختار الخدمة:",
         reply_markup=home())
 
